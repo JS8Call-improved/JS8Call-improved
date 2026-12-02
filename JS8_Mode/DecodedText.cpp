@@ -62,6 +62,29 @@ QString formatDm(int const minutes, int const degWidth, QChar const pos,
         .arg(mag % 60, 2, 10, QChar('0'))
         .arg(minutes < 0 ? neg : pos);
 }
+// Values at the ends of a range mean "this or beyond".
+QString wxRange(int const v, int const lo, int const hi) {
+    if (v <= lo)
+        return QStringLiteral("<=%1").arg(lo);
+    if (v >= hi)
+        return QStringLiteral(">=%1").arg(hi);
+    return QString::number(v);
+}
+
+QString wxHigh(int const v, int const hi) {
+    return v >= hi ? QStringLiteral(">=%1").arg(hi) : QString::number(v);
+}
+
+QString wxVis(int const v) {
+    if (v <= 0)
+        return QStringLiteral("<1");
+    return wxHigh(v, 10);
+}
+
+QString wxDir(int const d) {
+    return QStringLiteral("%1").arg(d, 3, 10, QChar('0'));
+}
+
 } // namespace
 
 /******************************************************************************/
@@ -199,20 +222,120 @@ bool DecodedText::tryUnpackAck(QString const &m) {
 
     QString to, from;
     bool over = false;
+    int type = 0, frames = 0;
 
-    if (!Varicode::unpackAckFrame(m, &to, &from, &over))
+    if (!Varicode::unpackAckFrame(m, &to, &from, &over, &type, &frames))
         return false;
 
     frameType_ = Varicode::FrameAck;
     ackTo_ = to;
     ackFrom_ = from;
     ackOver_ = over;
+    ackType_ = type;
+    ackFrames_ = frames;
 
-    message_ = QStringLiteral("ACK TO %1 FROM %2 %3 ")
-                   .arg(to, from,
+    QString what = QStringLiteral("OPS");
+    if (type == 1) {
+        what = frames == 1   ? QStringLiteral("WTR FRAME 1")
+               : frames == 2 ? QStringLiteral("WTR FRAME 2")
+                             : QStringLiteral("WTR FRAMES 1+2");
+    }
+
+    message_ = QStringLiteral("ACK TO %1 FROM %2 %3 %4 ")
+                   .arg(to, from, what,
                         over ? QStringLiteral("OVER") : QStringLiteral("OUT"));
 
     return true;
+}
+
+/**
+ * @private
+ * @brief Try to unpack weather message, frame 1 or 2 (private)
+ */
+bool DecodedText::tryUnpackWeather(QString const &m) {
+    if ((bits_ & Varicode::JS8CallData) == Varicode::JS8CallData)
+        return false;
+
+    Varicode::WxFrame1 f1;
+    if (Varicode::unpackWxFrame1(m, &f1)) {
+        static QStringList const iceNames = {"NONE", "LIGHT", "MODERATE",
+                                             "HEAVY"};
+
+        frameType_ = Varicode::FrameWeather;
+        wxFrame_ = 1;
+        wx1_ = f1;
+
+        message_ =
+            QStringLiteral("WTR 1/2 FROM %1 | TO %2 | %3 %4 | AIR %5C | "
+                           "SEA %6C | ICE %7 ")
+                .arg(f1.from, 5, 10, QChar('0'))
+                .arg(f1.to == 0 ? QStringLiteral("ALL")
+                                : QStringLiteral("%1").arg(f1.to, 3, 10,
+                                                           QChar('0')))
+                .arg(formatDm(f1.latMin, 2, QChar('N'), QChar('S')))
+                .arg(formatDm(f1.lonMin, 3, QChar('E'), QChar('W')))
+                .arg(wxRange(f1.airC, -63, 63))
+                .arg(wxRange(f1.seaC, -14, 49))
+                .arg(iceNames.at(f1.ice));
+
+        return true;
+    }
+
+    Varicode::WxFrame2 f2;
+    if (Varicode::unpackWxFrame2(m, &f2)) {
+        frameType_ = Varicode::FrameWeather;
+        wxFrame_ = 2;
+        wx2_ = f2;
+
+        message_ =
+            QStringLiteral("WTR 2/2 ID %1 | WIND %2/%3KT | VIS %4NM | "
+                           "CLOUD %5/10 %6 | WAVES %7/%8FT | SWELL %9/%10FT | "
+                           "BARO %11MB ")
+                .arg(f2.matchId, 4, 10, QChar('0'))
+                .arg(wxDir(f2.windDir))
+                .arg(wxHigh(f2.windKt, 63))
+                .arg(wxVis(f2.visNm))
+                .arg(f2.cloudTenths)
+                .arg(Varicode::wxCloudTypeName(f2.cloudType))
+                .arg(wxDir(f2.waveDir))
+                .arg(wxHigh(f2.waveFt, 63))
+                .arg(wxDir(f2.swellDir))
+                .arg(wxHigh(f2.swellFt, 63))
+                .arg(wxRange(f2.baroMb, 970, 1033));
+
+        return true;
+    }
+
+    return false;
+}
+
+// One line for the inbox once both weather frames are in hand.
+QString DecodedText::weatherSummary(Varicode::WxFrame1 const &f1,
+                                    Varicode::WxFrame2 const &f2) {
+    static QStringList const iceNames = {"NONE", "LIGHT", "MODERATE", "HEAVY"};
+
+    return QStringLiteral(
+               "WTR FROM %1 | TO %2 | %3 %4 | AIR %5C | SEA %6C | ICE %7 | "
+               "WIND %8/%9KT | VIS %10NM | CLOUD %11/10 %12 | "
+               "WAVES %13/%14FT | SWELL %15/%16FT | BARO %17MB")
+        .arg(f1.from, 5, 10, QChar('0'))
+        .arg(f1.to == 0 ? QStringLiteral("ALL")
+                        : QStringLiteral("%1").arg(f1.to, 3, 10, QChar('0')))
+        .arg(formatDm(f1.latMin, 2, QChar('N'), QChar('S')))
+        .arg(formatDm(f1.lonMin, 3, QChar('E'), QChar('W')))
+        .arg(wxRange(f1.airC, -63, 63))
+        .arg(wxRange(f1.seaC, -14, 49))
+        .arg(iceNames.at(f1.ice))
+        .arg(wxDir(f2.windDir))
+        .arg(wxHigh(f2.windKt, 63))
+        .arg(wxVis(f2.visNm))
+        .arg(f2.cloudTenths)
+        .arg(Varicode::wxCloudTypeName(f2.cloudType))
+        .arg(wxDir(f2.waveDir))
+        .arg(wxHigh(f2.waveFt, 63))
+        .arg(wxDir(f2.swellDir))
+        .arg(wxHigh(f2.swellFt, 63))
+        .arg(wxRange(f2.baroMb, 970, 1033));
 }
 /******************************************************************************/
 // Public Implementation

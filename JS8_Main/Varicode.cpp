@@ -1386,9 +1386,9 @@ bool Varicode::unpackOpsFrame(QString const &text, quint32 *from, quint32 *to,
     }
 
     quint8 rem = 0;
+    quint64 const value = Varicode::unpack72bits(text, &rem);
     auto const bits =
-        Varicode::intToBits(Varicode::unpack72bits(text, &rem), 64) +
-        Varicode::intToBits(rem, 8);
+        Varicode::intToBits(value, 64) + Varicode::intToBits(rem, 8);
 
     if (Varicode::bitsToInt(bits.mid(0, 3)) != Varicode::FrameOps) {
         return false;
@@ -1522,12 +1522,14 @@ QString Varicode::stationIdFromCallsign(QString const &mycall) {
     return QString{};
 }
 
-QString Varicode::packAckFrame(QString const &to, QString const &from, bool over) {
+QString Varicode::packAckFrame(QString const &to, QString const &from, bool over,
+                               int type, int frames) {
     bool toSector = false, fromSector = false;
     quint32 toVal = 0, fromVal = 0;
 
     if (!parseStationId(to, &toSector, &toVal) ||
-        !parseStationId(from, &fromSector, &fromVal)) {
+        !parseStationId(from, &fromSector, &fromVal) || type < 0 || type > 3 ||
+        frames < 0 || frames > 3) {
         return QString{};
     }
 
@@ -1537,7 +1539,9 @@ QString Varicode::packAckFrame(QString const &to, QString const &from, bool over
                       Varicode::intToBits(toSector ? 1 : 0, 1) +
                       Varicode::intToBits(toVal, 17) +
                       Varicode::intToBits(over ? 1 : 0, 1) +
-                      Varicode::intToBits(0, 32);
+                      Varicode::intToBits(type, 2) +
+                      Varicode::intToBits(frames, 2) +
+                      Varicode::intToBits(0, 28);
 
     quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
     quint8 const rem = (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
@@ -1545,15 +1549,15 @@ QString Varicode::packAckFrame(QString const &to, QString const &from, bool over
 }
 
 bool Varicode::unpackAckFrame(QString const &text, QString *to, QString *from,
-                              bool *over) {
+                              bool *over, int *type, int *frames) {
     if (text.length() < 12 || text.contains(" ")) {
         return false;
     }
 
     quint8 rem = 0;
+    quint64 const value = Varicode::unpack72bits(text, &rem);
     auto const bits =
-        Varicode::intToBits(Varicode::unpack72bits(text, &rem), 64) +
-        Varicode::intToBits(rem, 8);
+        Varicode::intToBits(value, 64) + Varicode::intToBits(rem, 8);
 
     if (Varicode::bitsToInt(bits.mid(0, 3)) != Varicode::FrameAck) {
         return false;
@@ -1572,6 +1576,8 @@ bool Varicode::unpackAckFrame(QString const &text, QString *to, QString *from,
     if (to)   *to = formatStationId(toSector, toVal);
     if (from) *from = formatStationId(fromSector, fromVal);
     if (over) *over = bits.at(39);
+    if (type) *type = (int)Varicode::bitsToInt(bits.mid(40, 2));
+    if (frames) *frames = (int)Varicode::bitsToInt(bits.mid(42, 2));
 
     return true;
 }
@@ -1583,8 +1589,9 @@ bool Varicode::isAckText(QString const &text) {
 }
 
 QString Varicode::packAckText(QString const &text, QString const &mycall) {
+    // ACK <to> [OPS | WTR <1|2|BOTH>] <OVER|OUT>   (type defaults to OPS)
     static QRegularExpression const re(
-        R"(^\s*ACK\s+(\d{5}|@S\d{1,3})\s+(OVER|OUT)\s*$)",
+        R"(^\s*ACK\s+(\d{5}|@S\d{1,3})(?:\s+OPS|\s+(WTR)\s+(1|2|BOTH))?\s+(OVER|OUT)\s*$)",
         QRegularExpression::CaseInsensitiveOption);
 
     auto const from = stationIdFromCallsign(mycall);
@@ -1593,8 +1600,270 @@ QString Varicode::packAckText(QString const &text, QString const &mycall) {
         return QString{};
     }
 
+    int type = 0, frames = 0;
+    if (!m.captured(2).isEmpty()) {
+        type = 1;
+        auto const f = m.captured(3).toUpper();
+        frames = f == "BOTH" ? 3 : f.toInt();
+    }
+
     return packAckFrame(m.captured(1).toUpper(), from,
-                        m.captured(2).compare("OVER", Qt::CaseInsensitive) == 0);
+                        m.captured(4).compare("OVER", Qt::CaseInsensitive) == 0,
+                        type, frames);
+}
+
+// ---------------------------------------------------------------------------
+// WEATHER, two frames, prefix 010. Values at the ends of a range are
+// reserved to mean "this or beyond" (clamped on encode).
+//
+// Frame 1 (72 bits): [3 prefix 010][1 frame# = 0][17 from][7 to]
+//   [1+13 lat][1+14 lon][1+6 air temp][6 sea temp + 14][2 ice]
+// Frame 2 (72 bits): [3 prefix 010][1 frame# = 1][9 wind dir][6 wind kt]
+//   [4 visibility][4 cloud tenths][4 cloud type][6+6 waves][6+6 swells]
+//   [6 baro - 970][11 match id]
+// ---------------------------------------------------------------------------
+
+quint32 Varicode::wxMatchId(int const latMin, int const lonMin) {
+    return (quint32)(((quint64)qAbs(latMin) * (quint64)qAbs(lonMin)) % 2048);
+}
+
+QString Varicode::wxCloudTypeName(int const type) {
+    static QStringList const names = {
+        "ALTOCUMULUS", "ALTOSTRATUS",  "CIRROCUMULUS",     "CIRROSTRATUS",
+        "CIRRUS",      "CLEAR",        "CUMULONIMBUS",     "CUMULUS",
+        "FOG",         "HAZE/SMOKE",   "NIMBOSTRATUS",     "OVERCAST",
+        "STRATOCUMULUS", "STRATUS",    "TOWERING CUMULUS", "UNKNOWN"};
+    return (type >= 0 && type < names.size()) ? names.at(type) : QString{};
+}
+
+QString Varicode::packWxFrame1(WxFrame1 const &w) {
+    if (w.from > 99999 || w.to > 127 || qAbs(w.latMin) > 5400 ||
+        qAbs(w.lonMin) > 10800 || w.ice < 0 || w.ice > 3) {
+        return QString{};
+    }
+
+    quint32 const latField =
+        ((quint32)(w.latMin < 0) << 13) | (quint32)qAbs(w.latMin);
+    quint32 const lonField =
+        ((quint32)(w.lonMin < 0) << 14) | (quint32)qAbs(w.lonMin);
+
+    int const air = qBound(-63, w.airC, 63);
+    quint32 const airField = ((quint32)(air < 0) << 6) | (quint32)qAbs(air);
+    quint32 const seaField = (quint32)(qBound(-14, w.seaC, 49) + 14);
+
+    auto const bits = Varicode::intToBits(Varicode::FrameWeather, 3) +
+                      Varicode::intToBits(0, 1) +
+                      Varicode::intToBits(w.from, 17) +
+                      Varicode::intToBits(w.to, 7) +
+                      Varicode::intToBits(latField, 14) +
+                      Varicode::intToBits(lonField, 15) +
+                      Varicode::intToBits(airField, 7) +
+                      Varicode::intToBits(seaField, 6) +
+                      Varicode::intToBits(w.ice, 2);
+
+    quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
+    quint8 const rem = (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
+    return Varicode::pack72bits(value, rem);
+}
+
+bool Varicode::unpackWxFrame1(QString const &text, WxFrame1 *w) {
+    if (text.length() < 12 || text.contains(" ")) {
+        return false;
+    }
+
+    quint8 rem = 0;
+    quint64 const value = Varicode::unpack72bits(text, &rem);
+    auto const bits =
+        Varicode::intToBits(value, 64) + Varicode::intToBits(rem, 8);
+
+    if (Varicode::bitsToInt(bits.mid(0, 3)) != Varicode::FrameWeather ||
+        bits.at(3)) {
+        return false;
+    }
+
+    quint32 const from = Varicode::bitsToInt(bits.mid(4, 17));
+    quint32 const to = Varicode::bitsToInt(bits.mid(21, 7));
+    quint32 const latField = Varicode::bitsToInt(bits.mid(28, 14));
+    quint32 const lonField = Varicode::bitsToInt(bits.mid(42, 15));
+    quint32 const airField = Varicode::bitsToInt(bits.mid(57, 7));
+    quint32 const seaField = Varicode::bitsToInt(bits.mid(64, 6));
+    quint32 const ice = Varicode::bitsToInt(bits.mid(70, 2));
+
+    quint32 const latMag = latField & 0x1FFF;
+    quint32 const lonMag = lonField & 0x3FFF;
+
+    if (from > 99999 || latMag > 5400 || lonMag > 10800) {
+        return false;
+    }
+
+    if (w) {
+        w->from = from;
+        w->to = to;
+        w->latMin = (latField >> 13) ? -(int)latMag : (int)latMag;
+        w->lonMin = (lonField >> 14) ? -(int)lonMag : (int)lonMag;
+        w->airC = (airField >> 6) ? -(int)(airField & 0x3F)
+                                  : (int)(airField & 0x3F);
+        w->seaC = (int)seaField - 14;
+        w->ice = (int)ice;
+    }
+
+    return true;
+}
+
+QString Varicode::packWxFrame2(WxFrame2 const &w) {
+    auto const validDir = [](int d) { return d >= 0 && d <= 359; };
+
+    if (!validDir(w.windDir) || !validDir(w.waveDir) || !validDir(w.swellDir) ||
+        w.cloudTenths < 0 || w.cloudTenths > 10 || w.cloudType < 0 ||
+        w.cloudType > 15 || w.matchId > 2047) {
+        return QString{};
+    }
+
+    quint32 const windKt = (quint32)qBound(0, w.windKt, 63);
+    quint32 const vis = (quint32)qBound(0, w.visNm, 10);
+    quint32 const waveDir = (quint32)(((w.waveDir + 5) / 10) % 36);
+    quint32 const waveFt = (quint32)qBound(0, w.waveFt, 63);
+    quint32 const swellDir = (quint32)(((w.swellDir + 5) / 10) % 36);
+    quint32 const swellFt = (quint32)qBound(0, w.swellFt, 63);
+    quint32 const baro = (quint32)(qBound(970, w.baroMb, 1033) - 970);
+
+    auto const bits = Varicode::intToBits(Varicode::FrameWeather, 3) +
+                      Varicode::intToBits(1, 1) +
+                      Varicode::intToBits(w.windDir, 9) +
+                      Varicode::intToBits(windKt, 6) +
+                      Varicode::intToBits(vis, 4) +
+                      Varicode::intToBits(w.cloudTenths, 4) +
+                      Varicode::intToBits(w.cloudType, 4) +
+                      Varicode::intToBits(waveDir, 6) +
+                      Varicode::intToBits(waveFt, 6) +
+                      Varicode::intToBits(swellDir, 6) +
+                      Varicode::intToBits(swellFt, 6) +
+                      Varicode::intToBits(baro, 6) +
+                      Varicode::intToBits(w.matchId, 11);
+
+    quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
+    quint8 const rem = (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
+    return Varicode::pack72bits(value, rem);
+}
+
+bool Varicode::unpackWxFrame2(QString const &text, WxFrame2 *w) {
+    if (text.length() < 12 || text.contains(" ")) {
+        return false;
+    }
+
+    quint8 rem = 0;
+    quint64 const value = Varicode::unpack72bits(text, &rem);
+    auto const bits =
+        Varicode::intToBits(value, 64) + Varicode::intToBits(rem, 8);
+
+    if (Varicode::bitsToInt(bits.mid(0, 3)) != Varicode::FrameWeather ||
+        !bits.at(3)) {
+        return false;
+    }
+
+    quint32 const windDir = Varicode::bitsToInt(bits.mid(4, 9));
+    quint32 const windKt = Varicode::bitsToInt(bits.mid(13, 6));
+    quint32 const vis = Varicode::bitsToInt(bits.mid(19, 4));
+    quint32 const cloud = Varicode::bitsToInt(bits.mid(23, 4));
+    quint32 const cloudType = Varicode::bitsToInt(bits.mid(27, 4));
+    quint32 const waveDir = Varicode::bitsToInt(bits.mid(31, 6));
+    quint32 const waveFt = Varicode::bitsToInt(bits.mid(37, 6));
+    quint32 const swellDir = Varicode::bitsToInt(bits.mid(43, 6));
+    quint32 const swellFt = Varicode::bitsToInt(bits.mid(49, 6));
+    quint32 const baro = Varicode::bitsToInt(bits.mid(55, 6));
+    quint32 const matchId = Varicode::bitsToInt(bits.mid(61, 11));
+
+    if (windDir > 359 || vis > 10 || cloud > 10 || waveDir > 35 ||
+        swellDir > 35) {
+        return false;
+    }
+
+    if (w) {
+        w->windDir = (int)windDir;
+        w->windKt = (int)windKt;
+        w->visNm = (int)vis;
+        w->cloudTenths = (int)cloud;
+        w->cloudType = (int)cloudType;
+        w->waveDir = (int)waveDir * 10;
+        w->waveFt = (int)waveFt;
+        w->swellDir = (int)swellDir * 10;
+        w->swellFt = (int)swellFt;
+        w->baroMb = (int)baro + 970;
+        w->matchId = matchId;
+    }
+
+    return true;
+}
+
+bool Varicode::isWxText(QString const &text) {
+    static QRegularExpression const re(
+        R"(^\s*WTR(\s|$))", QRegularExpression::CaseInsensitiveOption);
+    return re.match(text).hasMatch();
+}
+
+// WTR <to> <latDeg> <latMin> <N|S> <lonDeg> <lonMin> <E|W> <air> <sea> <ice>
+//     <windDir> <windKt> <vis> <cloud> <cloudType> <waveDir> <waveFt>
+//     <swellDir> <swellFt> <baro>
+QStringList Varicode::packWxText(QString const &text, QString const &mycall) {
+    static QRegularExpression const fiveDigits(R"(^\d{5}$)");
+    static QRegularExpression const re(
+        QStringLiteral(
+            R"(^\s*WTR\s+(\d{1,3})\s+(\d{1,2})\s+(\d{1,2})\s*([NS])\s+)"
+            R"((\d{1,3})\s+(\d{1,2})\s*([EW])\s+(-?\d{1,3})\s+(-?\d{1,3})\s+)"
+            R"((\d)\s+(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+)"
+            R"((\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s+(\d{3,4})\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    if (!fiveDigits.match(mycall).hasMatch()) {
+        return {};
+    }
+
+    auto const m = re.match(text);
+    if (!m.hasMatch()) {
+        return {};
+    }
+
+    int const latDeg = m.captured(2).toInt();
+    int const latMinPart = m.captured(3).toInt();
+    int const lonDeg = m.captured(5).toInt();
+    int const lonMinPart = m.captured(6).toInt();
+
+    WxFrame1 w1;
+    w1.from = mycall.toUInt();
+    w1.to = m.captured(1).toUInt();
+    int const lat = latDeg * 60 + latMinPart;
+    int const lon = lonDeg * 60 + lonMinPart;
+    w1.latMin = m.captured(4).toUpper() == "S" ? -lat : lat;
+    w1.lonMin = m.captured(7).toUpper() == "W" ? -lon : lon;
+    w1.airC = m.captured(8).toInt();
+    w1.seaC = m.captured(9).toInt();
+    w1.ice = m.captured(10).toInt();
+
+    WxFrame2 w2;
+    w2.windDir = m.captured(11).toInt();
+    w2.windKt = m.captured(12).toInt();
+    w2.visNm = m.captured(13).toInt();
+    w2.cloudTenths = m.captured(14).toInt();
+    w2.cloudType = m.captured(15).toInt();
+    w2.waveDir = m.captured(16).toInt();
+    w2.waveFt = m.captured(17).toInt();
+    w2.swellDir = m.captured(18).toInt();
+    w2.swellFt = m.captured(19).toInt();
+    w2.baroMb = m.captured(20).toInt();
+    w2.matchId = wxMatchId(w1.latMin, w1.lonMin);
+
+    if (w1.to > 127 || latDeg > 90 || latMinPart > 59 || lonDeg > 180 ||
+        lonMinPart > 59) {
+        return {};
+    }
+
+    QString const f1 = packWxFrame1(w1);
+    QString const f2 = packWxFrame2(w2);
+    if (f1.isEmpty() || f2.isEmpty()) {
+        return {};
+    }
+
+    return {f1, f2};
 }
 
 QString packHuffMessage(const QString &input, const QVector<bool> prefix,
@@ -1890,6 +2159,18 @@ Varicode::buildMessageFrames(QString const &mycall, QString const &mygrid,
             }
             continue; // invalid ACK text sends nothing
         }
+        // WEATHER template (two frames): "WTR <to> <lat> <lon> <air> ..."
+        if (Varicode::isWxText(line)) {
+            auto const wx = Varicode::packWxText(line, mycall);
+            if (wx.size() == 2) {
+                allFrames.append(
+                    {wx.at(0), Varicode::JS8Call | Varicode::JS8CallFirst});
+                allFrames.append(
+                    {wx.at(1), Varicode::JS8Call | Varicode::JS8CallLast});
+            }
+            continue; // invalid WTR text sends nothing
+        }
+
         QList<QPair<QString, int>> lineFrames;
 
         if (forceData) {

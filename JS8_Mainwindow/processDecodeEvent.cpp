@@ -451,11 +451,22 @@ void UI_Constructor::processDecodeEvent(JS8::Event::Variant const &event) {
                     opscd.submode = ops.submode;
                     logCallActivity(opscd, false);
 
+                    if (decodedtext.isOps()) {
+                        m_lastReport[ops.from] = LastReport{0, 3};
+                    }
+
                     if (deliver) {
                         addCommandToMyInbox(ops);
                         d.shouldDisplay = true;
                     }
                 }
+
+                // CGCall: weather reports arrive as two frames
+                if (decodedtext.isWeather() &&
+                    handleWeatherFrame(decodedtext, freq)) {
+                    d.shouldDisplay = true;
+                }
+
             // Parse commands
             // KN4CRD K1JT ?
 #if 1
@@ -556,3 +567,98 @@ void UI_Constructor::processDecodeEvent(JS8::Event::Variant const &event) {
         event);
 }
 
+// Pair up the two weather frames (by the 11-bit match id and audio offset) and
+// deliver one combined line to the inbox. Returns true if it was delivered.
+bool UI_Constructor::handleWeatherFrame(DecodedText const &dt,
+                                        Frequency const dial) {
+    auto const now = DriftingDateTime::currentDateTimeUtc();
+    int const offset = dt.frequencyOffset();
+    int const submode = dt.submode();
+
+    // forget frames that never found their partner
+    for (auto it = m_pendingWeather.begin(); it != m_pendingWeather.end();) {
+        it = it->utc.secsTo(now) > 120 ? m_pendingWeather.erase(it)
+                                       : std::next(it);
+    }
+
+    bool const first = dt.wxFrameNumber() == 1;
+    quint32 const id = first ? Varicode::wxMatchId(dt.wx1().latMin,
+                                                   dt.wx1().lonMin)
+                             : dt.wx2().matchId;
+
+    auto &p = m_pendingWeather[id];
+
+    // the same id from a different audio offset is a different station
+    if ((p.has1 || p.has2) &&
+        qAbs(p.offset - offset) > JS8::Submode::rxThreshold(submode)) {
+        p = PendingWeather{};
+    }
+
+    if (first) {
+        p = PendingWeather{};
+        p.f1 = dt.wx1();
+        p.has1 = true;
+    } else {
+        p.f2 = dt.wx2();
+        p.has2 = true;
+    }
+    p.offset = offset;
+    if (!p.utc.isValid()) {
+        p.utc = now;
+    }
+
+    double const tdrift = m_wideGraph->shouldAutoSyncSubmode(submode)
+                              ? DriftingDateTime::drift() / 1000.0
+                              : dt.dt();
+
+    // frame 1 names the sender: list it and remember what it sent
+    if (p.has1) {
+        QString const from = Varicode::formatStationId(false, p.f1.from);
+
+        CallDetail cd = {};
+        cd.call = from;
+        cd.bits = dt.bits();
+        cd.snr = dt.snr();
+        cd.dial = dial;
+        cd.offset = offset;
+        cd.utcTimestamp = now;
+        cd.tdrift = tdrift;
+        cd.submode = submode;
+        logCallActivity(cd, false);
+
+        m_lastReport[from] = LastReport{1, p.has2 ? 3 : 1};
+    }
+
+    if (!(p.has1 && p.has2)) {
+        return false; // wait for the partner frame
+    }
+
+    QString const myId =
+        Varicode::stationIdFromCallsign(m_config.my_callsign());
+
+    CommandDetail c = {};
+    c.from = Varicode::formatStationId(false, p.f1.from);
+    c.to = p.f1.to == 0 ? QStringLiteral("ALL")
+                        : Varicode::formatStationId(true, p.f1.to);
+    c.cmd = QStringLiteral("WTR");
+    c.dial = dial;
+    c.offset = offset;
+    c.snr = dt.snr();
+    c.utcTimestamp = now;
+    c.bits = dt.bits();
+    c.submode = submode;
+    c.tdrift = tdrift;
+    c.relayPath = c.from;
+    c.text = DecodedText::weatherSummary(p.f1, p.f2);
+
+    bool const deliver = p.f1.to == 0 || c.to == myId ||
+                         m_config.my_groups().contains(c.to);
+
+    m_pendingWeather.remove(id); // p is no longer valid after this
+
+    if (deliver) {
+        addCommandToMyInbox(c);
+    }
+
+    return deliver;
+}

@@ -896,6 +896,26 @@ class UI_Constructor : public QMainWindow {
 
     QMap<QString, int> m_rxInboxCountCache; // call -> count
 
+    // weather frames waiting for their partner, keyed by the 11-bit match id
+    struct PendingWeather {
+        Varicode::WxFrame1 f1;
+        Varicode::WxFrame2 f2;
+        bool has1 = false;
+        bool has2 = false;
+        int offset = 0;
+        QDateTime utc;
+    };
+    QMap<quint32, PendingWeather> m_pendingWeather;
+
+    // last report type heard from each sender (autofills the ACK dialog)
+    struct LastReport {
+        int type = 0;   // 0 = OPS, 1 = weather
+        int frames = 3; // weather: 1, 2 or 3 (both)
+    };
+    QMap<QString, LastReport> m_lastReport;
+
+    bool handleWeatherFrame(DecodedText const &dt, Frequency dial);
+
     // The RAM band caches remain the session's display layer, exactly as
     // on master: band round-trips restore the panes verbatim, with or
     // without a working store. activity.db3 sits underneath as a

@@ -9,6 +9,7 @@
 #include "mainwindow.h"
 #include "OpsDialog.h"
 #include "AckDialog.h"
+#include "WeatherDialog.h"
 
 #include "moc_mainwindow.cpp"
 
@@ -4182,7 +4183,9 @@ void UI_Constructor::on_replyMacroButton_clicked() {
         return;
     }
 
-    AckDialog dlg(to, from, this);
+    // autofill the report type and frames from what this station last sent
+    auto const last = m_lastReport.value(to, LastReport{0, 3});
+    AckDialog dlg(to, from, last.type, last.frames, this);
     if (dlg.exec() != QDialog::Accepted) {
         return;
     }
@@ -4225,17 +4228,34 @@ void UI_Constructor::on_snrMacroButton_clicked() {
 }
 
 void UI_Constructor::on_infoMacroButton_clicked() {
-    QString info = m_config.my_info();
-    if (info.isEmpty()) {
+    // The former INFO button is now the WTR (weather report) button.
+    if (!ensureCallsignSet(true)) {
         return;
     }
 
-    addMessageText(
-        QString("INFO %1").arg(replaceMacros(info, buildMacroValues(), true)));
-
-    if (m_config.transmit_directed() && ui->monitorTxButton->isChecked()) {
-        startTx();
+    if (!ensureCanTransmit()) {
+        JS8MessageBox::warning_message(
+            this, tr("The transmitter is disabled. Turn on TX, then try again."));
+        return;
     }
+
+    WeatherDialog dlg(this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    QString const text = dlg.commandText();
+
+    // refuse to queue anything the encoder would silently drop
+    if (Varicode::packWxText(text, m_config.my_callsign()).isEmpty()) {
+        JS8MessageBox::warning_message(
+            this, tr("Could not encode this weather report. Check that MyCall "
+                     "is exactly 5 digits and the values are in range."));
+        return;
+    }
+
+    enqueueMessage(PriorityNormal, text, -1, nullptr);
+    processTxQueue();
 }
 
 void UI_Constructor::on_statusMacroButton_clicked() {
@@ -5210,7 +5230,6 @@ void UI_Constructor::updateButtonDisplay() {
 
     auto selectedCallsign = callsignSelected(true);
     bool emptyCallsign = selectedCallsign.isEmpty();
-    bool emptyInfo = m_config.my_info().isEmpty();
     bool emptyStatus = m_config.my_status().isEmpty();
 
     bool previous_hbButtonisLongterm = m_hbButtonIsLongterm;
@@ -5225,7 +5244,7 @@ void UI_Constructor::updateButtonDisplay() {
 
     ui->replyMacroButton->setDisabled(isTransmitting || emptyCallsign);
     ui->snrMacroButton->setDisabled(isTransmitting || emptyCallsign);
-    ui->infoMacroButton->setDisabled(isTransmitting || emptyInfo);
+    ui->infoMacroButton->setDisabled(isTransmitting);
     ui->statusMacroButton->setDisabled(isTransmitting || emptyStatus);
     ui->macrosMacroButton->setDisabled(isTransmitting);
     ui->queryButton->setDisabled(isTransmitting || emptyCallsign);

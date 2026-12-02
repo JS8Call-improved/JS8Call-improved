@@ -10,7 +10,8 @@
 #include <QRegularExpressionValidator>
 #include <QVBoxLayout>
 
-AckDialog::AckDialog(QString const &to, QString const &from, QWidget *parent)
+AckDialog::AckDialog(QString const &to, QString const &from, int const type,
+                     int const frames, QWidget *parent)
     : QDialog{parent} {
     setWindowTitle(tr("CGCall ACK"));
 
@@ -22,6 +23,17 @@ AckDialog::AckDialog(QString const &to, QString const &from, QWidget *parent)
 
     auto *fromLabel = new QLabel(from, this); // read-only: always MyCall
 
+    type_ = new QComboBox(this);
+    type_->addItem(tr("OPS report"), QStringLiteral("OPS"));
+    type_->addItem(tr("Weather report"), QStringLiteral("WTR"));
+    type_->setCurrentIndex(type == 1 ? 1 : 0);
+
+    frames_ = new QComboBox(this);
+    frames_->addItem(tr("Frame 1 only"), QStringLiteral("1"));
+    frames_->addItem(tr("Frame 2 only"), QStringLiteral("2"));
+    frames_->addItem(tr("Both frames"), QStringLiteral("BOTH"));
+    frames_->setCurrentIndex(frames == 1 ? 0 : (frames == 2 ? 1 : 2));
+
     over_ = new QComboBox(this);
     over_->addItem(tr("OUT - transmission complete"), QStringLiteral("OUT"));
     over_->addItem(tr("OVER - more to follow"), QStringLiteral("OVER"));
@@ -29,6 +41,8 @@ AckDialog::AckDialog(QString const &to, QString const &from, QWidget *parent)
     auto *form = new QFormLayout;
     form->addRow(tr("To"), to_);
     form->addRow(tr("From"), fromLabel);
+    form->addRow(tr("Acknowledging"), type_);
+    form->addRow(tr("Frames received"), frames_);
     form->addRow(tr("Status"), over_);
 
     preview_ = new QLabel(this);
@@ -46,17 +60,30 @@ AckDialog::AckDialog(QString const &to, QString const &from, QWidget *parent)
     layout->addWidget(buttons_);
 
     connect(to_, &QLineEdit::textChanged, this, &AckDialog::updateState);
+    connect(type_, &QComboBox::currentIndexChanged, this,
+            &AckDialog::updateState);
+    connect(frames_, &QComboBox::currentIndexChanged, this,
+            &AckDialog::updateState);
     connect(over_, &QComboBox::currentIndexChanged, this,
             &AckDialog::updateState);
     updateState();
 }
 
 QString AckDialog::commandText() const {
-    return QStringLiteral("ACK %1 %2")
-        .arg(to_->text().trimmed().toUpper(), over_->currentData().toString());
+    QString const to = to_->text().trimmed().toUpper();
+    QString const status = over_->currentData().toString();
+
+    if (type_->currentData().toString() == QStringLiteral("WTR")) {
+        return QStringLiteral("ACK %1 WTR %2 %3")
+            .arg(to, frames_->currentData().toString(), status);
+    }
+
+    return QStringLiteral("ACK %1 OPS %2").arg(to, status);
 }
 
 void AckDialog::updateState() {
+    frames_->setEnabled(type_->currentData().toString() ==
+                        QStringLiteral("WTR"));
     preview_->setText(commandText());
     buttons_->button(QDialogButtonBox::Ok)
         ->setEnabled(to_->hasAcceptableInput());

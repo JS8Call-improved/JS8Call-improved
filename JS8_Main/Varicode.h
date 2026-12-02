@@ -44,7 +44,7 @@ class Varicode {
     /*
       000 = Ops/Position Report
       001 = ACK
-      010 = Template Reserved
+      010 = Weather (two frames)
       011 = Template Reserved
       1XX = data, with the X lsb bits dropped
     */
@@ -52,7 +52,7 @@ class Varicode {
         FrameUnknown = 255,
         FrameOps = 0,
         FrameAck = 1,
-        FrameCompoundDirected = 2,
+        FrameWeather = 2,
         FrameDirected = 3,
         FrameData = 4,
         FrameDataCompressed = 6
@@ -64,7 +64,7 @@ class Varicode {
         const char *FrameTypeStrings[] = {
             "FrameOps",
             "FrameAck",
-            "FrameCompoundDirected",
+            "FrameWeather",
             "FrameDirected",
             "FrameData",
             "FrameUnknown",
@@ -188,11 +188,48 @@ class Varicode {
     static QString formatStationId(bool isSector, quint32 value);
     static QString stationIdFromCallsign(QString const &mycall);
 
-    // ACK: [3 prefix=001][1 fromSector][17 from][1 toSector][17 to][1 over][32 reserved]
-    static QString packAckFrame(QString const &to, QString const &from, bool over);
-    static bool unpackAckFrame(QString const &text, QString *to, QString *from, bool *over);
+    // ACK: [3 prefix=001][1 fromSector][17 from][1 toSector][17 to][1 over][2 type 0=OPS 1=WTR][2 frames 1/2/3][28 reserved]
+    static QString packAckFrame(QString const &to, QString const &from, bool over,
+                                int type = 0, int frames = 0);
+    static bool unpackAckFrame(QString const &text, QString *to, QString *from,
+                               bool *over, int *type = nullptr,
+                               int *frames = nullptr);
     static bool isAckText(QString const &text);
     static QString packAckText(QString const &text, QString const &mycall);
+
+    // WEATHER (prefix 010) - two frames, see Varicode.cpp for the layouts.
+    struct WxFrame1 {
+        quint32 from = 0; // cutter, 0-99999
+        quint32 to = 0;   // sector, 0-127 (0 = everyone)
+        int latMin = 0;   // signed whole minutes (N/E +, S/W -)
+        int lonMin = 0;
+        int airC = 0;     // -63..63 (the ends mean "or beyond")
+        int seaC = 0;     // -14..49 (the ends mean "or beyond")
+        int ice = 0;      // 0 none, 1 light, 2 moderate, 3 heavy
+    };
+
+    struct WxFrame2 {
+        int windDir = 0;      // 0-359
+        int windKt = 0;       // 0-63 (63 = 63 or more)
+        int visNm = 0;        // 0-10 (0 = under 1, 10 = 10 or more)
+        int cloudTenths = 0;  // 0-10
+        int cloudType = 0;    // 0-15, see wxCloudTypeName()
+        int waveDir = 0;      // degrees, 10-degree steps
+        int waveFt = 0;       // 0-63 (63 = 63 or more)
+        int swellDir = 0;     // degrees, 10-degree steps
+        int swellFt = 0;      // 0-63 (63 = 63 or more)
+        int baroMb = 1013;    // 970-1033 (the ends mean "or beyond")
+        quint32 matchId = 0;  // 11 bits: (|lat| * |lon|) mod 2048
+    };
+
+    static quint32 wxMatchId(int latMin, int lonMin);
+    static QString wxCloudTypeName(int type);
+    static QString packWxFrame1(WxFrame1 const &w);
+    static bool unpackWxFrame1(QString const &text, WxFrame1 *w);
+    static QString packWxFrame2(WxFrame2 const &w);
+    static bool unpackWxFrame2(QString const &text, WxFrame2 *w);
+    static bool isWxText(QString const &text);
+    static QStringList packWxText(QString const &text, QString const &mycall);
 
     static QString packDataMessage(QString const &text, int *n);
     static QString unpackDataMessage(QString const &text);

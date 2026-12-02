@@ -95,6 +95,14 @@ class DecodedText {
     quint32 opsTo_ = 0;
     QString ackFrom() const { return ackFrom_; }
     bool ackOver() const { return ackOver_; }
+    int ackType() const { return ackType_; }     // 0 = OPS, 1 = weather
+    int ackFrames() const { return ackFrames_; } // weather: 1, 2 or 3 (both)
+    static QString weatherSummary(Varicode::WxFrame1 const &f1,
+                                  Varicode::WxFrame2 const &f2);
+    bool isWeather() const { return frameType_ == Varicode::FrameWeather; }
+    int wxFrameNumber() const { return wxFrame_; } // 1 or 2 (0 = not weather)
+    Varicode::WxFrame1 const &wx1() const { return wx1_; }
+    Varicode::WxFrame2 const &wx2() const { return wx2_; }
 
     /** Message text extracted from the frame. */
     QString message() const { return message_; }
@@ -130,10 +138,12 @@ class DecodedText {
     bool tryUnpackData(QString const &);
     bool tryUnpackOps(QString const &);
     bool tryUnpackAck(QString const &);
+    bool tryUnpackWeather(QString const &);
 
     static constexpr std::array unpackStrategies = {
         &DecodedText::tryUnpackFastData, &DecodedText::tryUnpackData,
-        &DecodedText::tryUnpackOps, &DecodedText::tryUnpackAck};
+        &DecodedText::tryUnpackOps, &DecodedText::tryUnpackAck,
+        &DecodedText::tryUnpackWeather};
 
     // Core constructor called by public constructors.
     DecodedText(QString const &frame, int bits, int submode,
@@ -142,6 +152,11 @@ class DecodedText {
                 int frequencyOffset, float snr, float dt);
 
     QString ackTo_, ackFrom_; bool ackOver_ = false;
+    int ackType_ = 0;
+    int ackFrames_ = 0;
+    int wxFrame_ = 0;
+    Varicode::WxFrame1 wx1_;
+    Varicode::WxFrame2 wx2_;
 
     // Data members ** ORDER DEPENDENCY **
 
