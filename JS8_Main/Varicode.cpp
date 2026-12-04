@@ -7,6 +7,7 @@
 
 #include "Varicode.h"
 #include "JS8_JSC/JSC.h"
+#include "OpsPhrases.h"
 #include "JS8_Mode/DecodedText.h"
 
 #include <QLoggingCategory>
@@ -1952,7 +1953,7 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
     };
     QList<Piece> pieces;
     QString rest = text;
-    int budget = 72 - (17 + fromW + toW); // text bits left in the first frame
+    int budget = 72 - (18 + fromW + toW); // text bits left in the first frame
 
     while (!rest.isEmpty() && pieces.size() < 9) {
         QVector<bool> jb, hb;
@@ -1987,6 +1988,9 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
             bits += Varicode::intToBits(toVal, toW);
         }
         bits += Varicode::intToBits(msgNum, 6);
+        if (i == 0) {
+            bits += Varicode::intToBits(0, 1); // 0 = normal text
+        }
         bits += Varicode::intToBits(pieces[i].jsc ? 1 : 0, 1);
         bits += pieces[i].bits;
 
@@ -2044,6 +2048,20 @@ QStringList Varicode::packTextText(QString const &text,
         to = QStringLiteral("00000");
     }
 
+    // TEXT <to> PHRASES <code> [<code> ...]
+    static QRegularExpression const ph(
+        R"(^PHRASES((?:\s+\d{1,3})+)$)",
+        QRegularExpression::CaseInsensitiveOption);
+    auto const pm = ph.match(m.captured(2).trimmed());
+    if (pm.hasMatch()) {
+        QList<int> codes;
+        for (auto const &c : pm.captured(1).split(QRegularExpression(R"(\s+)"),
+                                                  Qt::SkipEmptyParts)) {
+            codes << c.toInt();
+        }
+        return packTextPhrases(to, from, codes);
+    }
+
     return packTextFrames(to, from, m.captured(2));
 }
 
@@ -2093,6 +2111,46 @@ bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
     f.msgNum = (int)Varicode::bitsToInt(bits.mid(pos, 6));
     pos += 6;
 
+    if (f.frameNo == 0) {
+        bool const phrases = bits.at(pos);
+        pos += 1;
+
+        if (phrases) {
+            if (f.total != 1) {
+                return false;
+            }
+
+            // 7-bit codes; 0 means no more
+            while (pos + 7 <= 72) {
+                int const code = (int)Varicode::bitsToInt(bits.mid(pos, 7));
+                pos += 7;
+                if (code == 0) {
+                    break;
+                }
+                f.codes.append(code);
+            }
+            if (f.codes.isEmpty()) {
+                return false;
+            }
+
+            // a code this unit's table does not know is shown, never hidden
+            QStringList parts;
+            for (int const code : f.codes) {
+                QString const phrase = opsPhraseText(code);
+                parts << (phrase.isEmpty()
+                              ? QStringLiteral("[CODE %1]").arg(code)
+                              : phrase);
+            }
+            f.phrases = true;
+            f.text = parts.join(QStringLiteral("; "));
+
+            if (t) {
+                *t = f;
+            }
+            return true;
+        }
+    }
+
     auto const payload = bits.mid(pos);
     int const n = payload.lastIndexOf(false);
     if (n < 1) {
@@ -2110,6 +2168,80 @@ bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
     }
 
     return true;
+}
+
+QString Varicode::opsPhraseText(int const code) {
+    for (int i = 0; i < kOpsPhraseCount; ++i) {
+        if (kOpsPhrases[i].code == code) {
+            return QString::fromLatin1(kOpsPhrases[i].text);
+        }
+    }
+    return QString{};
+}
+
+int Varicode::opsPhraseTableVersion() { return kOpsPhraseTableVersion; }
+
+// how many 7-bit phrase codes fit in the first frame
+int Varicode::textPhraseCapacity(bool const fromSector, bool const toSector) {
+    int const fromW = fromSector ? 7 : 17;
+    int const toW = toSector ? 7 : 17;
+    return (72 - (18 + fromW + toW)) / 7;
+}
+
+QStringList Varicode::packTextPhrases(QString const &to, QString const &from,
+                                      QList<int> const &codes) {
+    bool toSector = false, fromSector = false;
+    quint32 toVal = 0, fromVal = 0;
+    if (!parseStationId(to, &toSector, &toVal) ||
+        !parseStationId(from, &fromSector, &fromVal)) {
+        return {};
+    }
+
+    if (codes.isEmpty() || codes.size() > textPhraseCapacity(fromSector, toSector)) {
+        return {};
+    }
+    for (int const code : codes) {
+        if (code < 1 || code > 127 || opsPhraseText(code).isEmpty()) {
+            return {};
+        }
+    }
+
+    int const route = fromSector ? (toSector ? 3 : 1) : (toSector ? 0 : 2);
+    int const fromW = fromSector ? 7 : 17;
+    int const toW = toSector ? 7 : 17;
+
+    QString key = from + QLatin1Char('|') + to;
+    for (int const code : codes) {
+        key += QLatin1Char('|') + QString::number(code);
+    }
+    int const msgNum = (int)(qHash(key) % 64);
+
+    QVector<bool> bits = Varicode::intToBits(Varicode::FrameText, 3) +
+                         Varicode::intToBits(0, 3) +  // frame 0
+                         Varicode::intToBits(0, 3) +  // total - 1
+                         Varicode::intToBits(route, 2) +
+                         Varicode::intToBits(fromVal, fromW) +
+                         Varicode::intToBits(toVal, toW) +
+                         Varicode::intToBits(msgNum, 6) +
+                         Varicode::intToBits(1, 1);   // 1 = phrases
+    for (int const code : codes) {
+        bits += Varicode::intToBits(code, 7);
+    }
+    while (bits.length() < 72) {
+        bits.append(false);
+    }
+
+    quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
+    quint8 const rem = (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
+    QString const frame = Varicode::pack72bits(value, rem);
+
+    // read it back before it is allowed to send
+    TextFrame t;
+    if (!unpackTextFrame(frame, &t) || !t.phrases || t.codes != codes) {
+        return {};
+    }
+
+    return {frame};
 }
 
 QString packHuffMessage(const QString &input, const QVector<bool> prefix,

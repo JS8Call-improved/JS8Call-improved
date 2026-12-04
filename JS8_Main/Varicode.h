@@ -240,6 +240,8 @@ class Varicode {
         QString to;      // first frame only; "@S000" = all sectors, "00000" = all cutters
         int msgNum = 0;  // 0-63, links the frames of one message
         QString text;    // text carried by this frame
+        bool phrases = false; // first frame only: operational phrase message
+        QList<int> codes;     // the phrase codes (phrases = true)
     };
 
     static bool isTextText(QString const &text);
@@ -248,6 +250,14 @@ class Varicode {
                                       int *needed = nullptr);
     static QStringList packTextText(QString const &text, QString const &mycall);
     static bool unpackTextFrame(QString const &frame, TextFrame *t);
+
+    // Operational phrases (flag bit 1 in the first frame): fixed phrases from
+    // the shared table in OpsPhrases.h, 7 bits each, one frame only.
+    static QString opsPhraseText(int code); // empty if the code is unknown
+    static int opsPhraseTableVersion();
+    static int textPhraseCapacity(bool fromSector, bool toSector);
+    static QStringList packTextPhrases(QString const &to, QString const &from,
+                                       QList<int> const &codes);
 
     static QString packDataMessage(QString const &text, int *n);
     static QString unpackDataMessage(QString const &text);
