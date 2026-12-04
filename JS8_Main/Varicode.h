@@ -45,7 +45,7 @@ class Varicode {
       000 = Ops/Position Report
       001 = ACK
       010 = Weather (two frames)
-      011 = Template Reserved
+      011 = TEXT (1-8 frames)
       1XX = data, with the X lsb bits dropped
     */
     enum FrameType {
@@ -53,7 +53,7 @@ class Varicode {
         FrameOps = 0,
         FrameAck = 1,
         FrameWeather = 2,
-        FrameDirected = 3,
+        FrameText = 3,
         FrameData = 4,
         FrameDataCompressed = 6
     };
@@ -65,7 +65,7 @@ class Varicode {
             "FrameOps",
             "FrameAck",
             "FrameWeather",
-            "FrameDirected",
+            "FrameText",
             "FrameData",
             "FrameUnknown",
             "FrameDataCompressed"
@@ -230,6 +230,24 @@ class Varicode {
     static bool unpackWxFrame2(QString const &text, WxFrame2 *w);
     static bool isWxText(QString const &text);
     static QStringList packWxText(QString const &text, QString const &mycall);
+
+    // TEXT (prefix 011): free text in 1-8 frames, see Varicode.cpp.
+    struct TextFrame {
+        int frameNo = 0; // 0-7 (0 = first frame)
+        int total = 0;   // 1-8 (first frame only)
+        int route = 0;   // 0 cutter>sector, 1 sector>cutter, 2 cutter>cutter, 3 sector>sector
+        QString from;    // first frame only: "12345" or "@S007"
+        QString to;      // first frame only; "@S000" = all sectors, "00000" = all cutters
+        int msgNum = 0;  // 0-63, links the frames of one message
+        QString text;    // text carried by this frame
+    };
+
+    static bool isTextText(QString const &text);
+    static QStringList packTextFrames(QString const &to, QString const &from,
+                                      QString const &message,
+                                      int *needed = nullptr);
+    static QStringList packTextText(QString const &text, QString const &mycall);
+    static bool unpackTextFrame(QString const &frame, TextFrame *t);
 
     static QString packDataMessage(QString const &text, int *n);
     static QString unpackDataMessage(QString const &text);

@@ -100,6 +100,8 @@ class DecodedText {
     static QString weatherSummary(Varicode::WxFrame1 const &f1,
                                   Varicode::WxFrame2 const &f2);
     bool isWeather() const { return frameType_ == Varicode::FrameWeather; }
+    bool isText() const { return frameType_ == Varicode::FrameText; }
+    Varicode::TextFrame const &textFrame() const { return textFrame_; }
     int wxFrameNumber() const { return wxFrame_; } // 1 or 2 (0 = not weather)
     Varicode::WxFrame1 const &wx1() const { return wx1_; }
     Varicode::WxFrame2 const &wx2() const { return wx2_; }
@@ -139,11 +141,13 @@ class DecodedText {
     bool tryUnpackOps(QString const &);
     bool tryUnpackAck(QString const &);
     bool tryUnpackWeather(QString const &);
+    bool tryUnpackText(QString const &);
 
     static constexpr std::array unpackStrategies = {
         &DecodedText::tryUnpackFastData, &DecodedText::tryUnpackData,
         &DecodedText::tryUnpackOps, &DecodedText::tryUnpackAck,
-        &DecodedText::tryUnpackWeather};
+        &DecodedText::tryUnpackWeather,
+        &DecodedText::tryUnpackText};
 
     // Core constructor called by public constructors.
     DecodedText(QString const &frame, int bits, int submode,
@@ -157,6 +161,7 @@ class DecodedText {
     int wxFrame_ = 0;
     Varicode::WxFrame1 wx1_;
     Varicode::WxFrame2 wx2_;
+    Varicode::TextFrame textFrame_;
 
     // Data members ** ORDER DEPENDENCY **
 

@@ -52,6 +52,14 @@ QChar submodeChar(int const submode) {
 // size 2, but any part might be empty.
 
 // Format signed tenths of an arc-minute as DD°MM.m'H (or DDD for longitude).
+QString textStation(QString const &id) {
+    if (id == QLatin1String("@S000"))
+        return QStringLiteral("ALL SECTORS");
+    if (id == QLatin1String("00000"))
+        return QStringLiteral("ALL CUTTERS");
+    return id;
+}
+
 QString formatDm(int const minutes, int const degWidth, QChar const pos,
                  QChar const neg) {
     int const mag = qAbs(minutes);
@@ -307,6 +315,36 @@ bool DecodedText::tryUnpackWeather(QString const &m) {
     }
 
     return false;
+}
+
+/**
+ * @private
+ * @brief Try to unpack TEXT message frame (private)
+ */
+bool DecodedText::tryUnpackText(QString const &m) {
+    if ((bits_ & Varicode::JS8CallData) == Varicode::JS8CallData)
+        return false;
+
+    Varicode::TextFrame t;
+    if (!Varicode::unpackTextFrame(m, &t))
+        return false;
+
+    frameType_ = Varicode::FrameText;
+    textFrame_ = t;
+
+    if (t.frameNo == 0) {
+        message_ = QStringLiteral("TEXT 1/%1 #%2 FROM %3 TO %4: %5")
+                       .arg(t.total)
+                       .arg(t.msgNum)
+                       .arg(t.from, textStation(t.to), t.text);
+    } else {
+        message_ = QStringLiteral("TEXT %1 #%2: %3")
+                       .arg(t.frameNo + 1)
+                       .arg(t.msgNum)
+                       .arg(t.text);
+    }
+
+    return true;
 }
 
 // One line for the inbox once both weather frames are in hand.

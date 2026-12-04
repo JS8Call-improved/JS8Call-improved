@@ -1866,6 +1866,252 @@ QStringList Varicode::packWxText(QString const &text, QString const &mycall) {
     return {f1, f2};
 }
 
+// ---------------------------------------------------------------------------
+// TEXT, prefix 011, 1-8 frames.
+// Frame 0:  [3 prefix][3 frame#=0][3 total-1][2 route][from][to][6 msg#][text]
+// Frame 1-7:[3 prefix][3 frame#   ][6 msg#][text]
+// route: 0 cutter>sector 1 sector>cutter 2 cutter>cutter 3 sector>sector
+//        (cutter id = 17 bits, sector id = 7 bits; sector 0 = all sectors,
+//        cutter 00000 = all cutters)
+// text:  [1 mode: 0 huffman, 1 JSC][codewords][0][1...1 pad]
+// ---------------------------------------------------------------------------
+namespace {
+
+// Pack as many whole codewords as fit in limit bits; returns characters used.
+int textFitJsc(QString const &input, int const limit, QVector<bool> *out) {
+    int used = 0, chars = 0;
+    out->clear();
+    foreach (auto pair, JSC::compress(input)) {
+        if (used + pair.first.length() > limit)
+            break;
+        out->append(pair.first);
+        used += pair.first.length();
+        chars += pair.second;
+    }
+    return chars;
+}
+
+int textFitHuff(QString const &input, int const limit, QVector<bool> *out) {
+    int used = 0, chars = 0;
+    out->clear();
+
+    auto const valid = Varicode::huffValidChars(Varicode::defaultHuffTable());
+    int run = 0;
+    while (run < input.length() && valid.contains(QString(input.at(run)))) {
+        ++run;
+    }
+
+    foreach (auto pair, Varicode::huffEncode(Varicode::defaultHuffTable(),
+                                             input.left(run))) {
+        if (used + pair.second.length() > limit)
+            break;
+        out->append(pair.second);
+        used += pair.second.length();
+        chars += pair.first;
+    }
+    return chars;
+}
+
+} // namespace
+
+bool Varicode::isTextText(QString const &text) {
+    static QRegularExpression const re(
+        R"(^\s*TEXT(\s|$))", QRegularExpression::CaseInsensitiveOption);
+    return re.match(text).hasMatch();
+}
+
+QStringList Varicode::packTextFrames(QString const &to, QString const &from,
+                                     QString const &message, int *needed) {
+    if (needed)
+        *needed = -1;
+
+    bool toSector = false, fromSector = false;
+    quint32 toVal = 0, fromVal = 0;
+    if (!parseStationId(to, &toSector, &toVal) ||
+        !parseStationId(from, &fromSector, &fromVal)) {
+        return {};
+    }
+
+    // upper case, single spaces, and only characters the Huffman table carries
+    QString const text = message.toUpper().simplified();
+    if (text.isEmpty()) {
+        return {};
+    }
+    int const route = fromSector ? (toSector ? 3 : 1) : (toSector ? 0 : 2);
+    int const fromW = fromSector ? 7 : 17;
+    int const toW = toSector ? 7 : 17;
+    int const msgNum =
+        (int)(qHash(from + QLatin1Char('|') + to + QLatin1Char('|') + text) %
+              64);
+
+    // split the text into frames: whole codewords only, JSC or Huffman per
+    // frame, whichever carries more characters
+    struct Piece {
+        bool jsc;
+        QVector<bool> bits;
+    };
+    QList<Piece> pieces;
+    QString rest = text;
+    int budget = 72 - (17 + fromW + toW); // text bits left in the first frame
+
+    while (!rest.isEmpty() && pieces.size() < 9) {
+        QVector<bool> jb, hb;
+        int const jn = textFitJsc(rest, budget - 2, &jb);
+        int const hn = textFitHuff(rest, budget - 2, &hb);
+        int const n = qMax(jn, hn);
+        if (n <= 0) {
+            return {};
+        }
+        bool const jsc = jn >= hn;
+        pieces.append(Piece{jsc, jsc ? jb : hb});
+        rest = rest.mid(n);
+        budget = 72 - 12; // continuation frames
+    }
+
+    if (needed)
+        *needed = rest.isEmpty() ? (int)pieces.size() : 9;
+    if (!rest.isEmpty() || pieces.size() > 8) {
+        return {};
+    }
+
+    int const total = (int)pieces.size();
+    QStringList frames;
+
+    for (int i = 0; i < total; ++i) {
+        QVector<bool> bits = Varicode::intToBits(Varicode::FrameText, 3) +
+                             Varicode::intToBits(i, 3);
+        if (i == 0) {
+            bits += Varicode::intToBits(total - 1, 3);
+            bits += Varicode::intToBits(route, 2);
+            bits += Varicode::intToBits(fromVal, fromW);
+            bits += Varicode::intToBits(toVal, toW);
+        }
+        bits += Varicode::intToBits(msgNum, 6);
+        bits += Varicode::intToBits(pieces[i].jsc ? 1 : 0, 1);
+        bits += pieces[i].bits;
+
+        // pad as free text does: a 0, then 1s
+        int const pad = 72 - (int)bits.length();
+        for (int k = 0; k < pad; ++k) {
+            bits.append(k != 0);
+        }
+
+        quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
+        quint8 const rem =
+            (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
+        frames << Varicode::pack72bits(value, rem);
+    }
+
+    // decode what we built; refuse anything that would not read back exactly
+    // (for example characters neither coder can carry)
+    QString check;
+    for (auto const &frame : frames) {
+        TextFrame t;
+        if (!unpackTextFrame(frame, &t)) {
+            if (needed)
+                *needed = -1;
+            return {};
+        }
+        check += t.text;
+    }
+    if (check.simplified() != text) {
+        if (needed)
+            *needed = -1;
+        return {};
+    }
+
+    return frames;
+}
+
+// TEXT <to> <message>   (to: 12345, @S007, ALLSECTORS or ALLCUTTERS)
+QStringList Varicode::packTextText(QString const &text,
+                                   QString const &mycall) {
+    static QRegularExpression const re(
+        R"(^\s*TEXT\s+(\d{5}|@S\d{1,3}|ALLSECTORS|ALLCUTTERS)\s+(.+?)\s*$)",
+        QRegularExpression::CaseInsensitiveOption |
+            QRegularExpression::DotMatchesEverythingOption);
+
+    auto const from = stationIdFromCallsign(mycall);
+    auto const m = re.match(text);
+    if (from.isEmpty() || !m.hasMatch()) {
+        return {};
+    }
+
+    QString to = m.captured(1).toUpper();
+    if (to == QLatin1String("ALLSECTORS")) {
+        to = QStringLiteral("@S000");
+    } else if (to == QLatin1String("ALLCUTTERS")) {
+        to = QStringLiteral("00000");
+    }
+
+    return packTextFrames(to, from, m.captured(2));
+}
+
+bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
+    if (text.length() < 12 || text.contains(" ")) {
+        return false;
+    }
+
+    quint8 rem = 0;
+    quint64 const value = Varicode::unpack72bits(text, &rem);
+    auto const bits =
+        Varicode::intToBits(value, 64) + Varicode::intToBits(rem, 8);
+
+    if (Varicode::bitsToInt(bits.mid(0, 3)) != Varicode::FrameText) {
+        return false;
+    }
+
+    TextFrame f;
+    f.frameNo = (int)Varicode::bitsToInt(bits.mid(3, 3));
+    int pos = 6;
+
+    if (f.frameNo == 0) {
+        f.total = (int)Varicode::bitsToInt(bits.mid(pos, 3)) + 1;
+        pos += 3;
+        f.route = (int)Varicode::bitsToInt(bits.mid(pos, 2));
+        pos += 2;
+
+        bool const fromSector = f.route == 1 || f.route == 3;
+        bool const toSector = f.route == 0 || f.route == 3;
+        int const fromW = fromSector ? 7 : 17;
+        int const toW = toSector ? 7 : 17;
+
+        quint32 const fromVal = Varicode::bitsToInt(bits.mid(pos, fromW));
+        pos += fromW;
+        quint32 const toVal = Varicode::bitsToInt(bits.mid(pos, toW));
+        pos += toW;
+
+        if ((fromSector ? fromVal > 127 : fromVal > 99999) ||
+            (toSector ? toVal > 127 : toVal > 99999)) {
+            return false;
+        }
+
+        f.from = formatStationId(fromSector, fromVal);
+        f.to = formatStationId(toSector, toVal);
+    }
+
+    f.msgNum = (int)Varicode::bitsToInt(bits.mid(pos, 6));
+    pos += 6;
+
+    auto const payload = bits.mid(pos);
+    int const n = payload.lastIndexOf(false);
+    if (n < 1) {
+        return false;
+    }
+
+    auto const codewords = payload.mid(1, n - 1);
+    f.text = payload.at(0)
+                 ? JSC::decompress(codewords)
+                 : Varicode::huffDecode(Varicode::defaultHuffTable(),
+                                        codewords);
+
+    if (t) {
+        *t = f;
+    }
+
+    return true;
+}
+
 QString packHuffMessage(const QString &input, const QVector<bool> prefix,
                         int *n) {
     static const int frameSize = 72;
@@ -2169,6 +2415,20 @@ Varicode::buildMessageFrames(QString const &mycall, QString const &mygrid,
                     {wx.at(1), Varicode::JS8Call | Varicode::JS8CallLast});
             }
             continue; // invalid WTR text sends nothing
+        }
+
+        // TEXT template (1-8 frames): "TEXT <to> <message>"
+        if (Varicode::isTextText(line)) {
+            auto const tx = Varicode::packTextText(line, mycall);
+            for (int i = 0; i < tx.size(); ++i) {
+                int bits = Varicode::JS8Call;
+                if (i == 0)
+                    bits |= Varicode::JS8CallFirst;
+                if (i == tx.size() - 1)
+                    bits |= Varicode::JS8CallLast;
+                allFrames.append({tx.at(i), bits});
+            }
+            continue; // invalid TEXT sends nothing
         }
 
         QList<QPair<QString, int>> lineFrames;
