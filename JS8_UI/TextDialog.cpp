@@ -179,10 +179,10 @@ void TextDialog::updateState() {
     bool const phraseMode = mode_->currentIndex() == 1;
     int const cap = Varicode::textPhraseCapacity(fromSector_, kind == 1 || kind == 2);
 
-    toValue_->setEnabled(kind < 2);
+    toValue_->setVisible(kind < 2); // broadcasts need no number
     toValue_->setValidator(kind == 0 ? cutterValidator_ : sectorValidator_);
-    toValue_->setPlaceholderText(kind == 0 ? tr("12345") : tr("7"));
-
+    toValue_->setPlaceholderText(kind == 0 ? tr("12345") : tr("1-127"));
+    
     text_->setVisible(!phraseMode);
     capacity_->setVisible(phraseMode);
     capacity_->setText(tr("Choose up to %1 phrases for this destination:").arg(cap));
