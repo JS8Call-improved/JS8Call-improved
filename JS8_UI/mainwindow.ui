@@ -886,10 +886,10 @@ QTextEdit[transmitting=&quot;true&quot;] {
            </size>
           </property>
           <property name="toolTip">
-           <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Send an signal report&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+           <string>Send a text message or operational phrases</string>
           </property>
           <property name="text">
-           <string>SNR</string>
+           <string>TEXT</string>
           </property>
          </widget>
         </item>

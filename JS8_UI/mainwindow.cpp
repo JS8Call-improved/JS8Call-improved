@@ -10,6 +10,7 @@
 #include "OpsDialog.h"
 #include "AckDialog.h"
 #include "WeatherDialog.h"
+#include "TextDialog.h"
 
 #include "moc_mainwindow.cpp"
 
@@ -4202,29 +4203,44 @@ void UI_Constructor::on_replyMacroButton_clicked() {
     processTxQueue();
 }
 void UI_Constructor::on_snrMacroButton_clicked() {
-    QString call = callsignSelected();
-    if (call.isEmpty()) {
+    // The former SNR button is now TEXT: free text or operational phrases to
+    // a cutter, a sector, all sectors or all cutters.
+    if (!ensureCallsignSet(true)) {
         return;
     }
 
-    auto now = DriftingDateTime::currentDateTimeUtc();
-    int callsignAging = m_config.callsign_aging();
-    if (!m_callActivity.contains(call)) {
+    if (!ensureCanTransmit()) {
+        JS8MessageBox::warning_message(
+            this, tr("The transmitter is disabled. Turn on TX, then try again."));
         return;
     }
 
-    auto cd = m_callActivity[call];
-    if (callsignAging && cd.utcTimestamp.secsTo(now) / 60 >= callsignAging) {
+    QString const from =
+        Varicode::stationIdFromCallsign(m_config.my_callsign());
+    if (from.isEmpty()) {
+        JS8MessageBox::warning_message(
+            this, tr("MyCall must be a 5-digit cutter number or a sector "
+                     "number from 1 to 127."));
         return;
     }
 
-    auto snr = Varicode::formatSNR(cd.snr);
-
-    addMessageText(QString("%1 SNR %2").arg(call).arg(snr));
-
-    if (m_config.transmit_directed() && ui->monitorTxButton->isChecked()) {
-        startTx();
+    TextDialog dlg(callsignSelected(), from, this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
     }
+
+    QString const text = dlg.commandText();
+
+    // refuse to queue anything the encoder would silently drop
+    if (Varicode::packTextText(text, m_config.my_callsign()).isEmpty()) {
+        JS8MessageBox::warning_message(
+            this, tr("Could not encode this message. Check the destination "
+                     "and the text."));
+        return;
+    }
+
+    enqueueMessage(PriorityNormal, text, -1, nullptr);
+    processTxQueue();
 }
 
 void UI_Constructor::on_infoMacroButton_clicked() {
@@ -5243,7 +5259,7 @@ void UI_Constructor::updateButtonDisplay() {
     m_cqButtonIsLongterm = previous_cqButtonisLongterm;
 
     ui->replyMacroButton->setDisabled(isTransmitting || emptyCallsign);
-    ui->snrMacroButton->setDisabled(isTransmitting || emptyCallsign);
+    ui->snrMacroButton->setDisabled(isTransmitting);
     ui->infoMacroButton->setDisabled(isTransmitting);
     ui->statusMacroButton->setDisabled(isTransmitting || emptyStatus);
     ui->macrosMacroButton->setDisabled(isTransmitting);
