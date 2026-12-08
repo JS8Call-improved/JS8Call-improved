@@ -27,6 +27,8 @@ class TextDialog final : public QDialog {
     QString toId() const;      // "12345", "@S007", "@S000", "00000"; empty if incomplete
     QString toKeyword() const; // what the typed command carries
     QList<int> phraseCodes() const;
+    // false if a visible phrase box holds text that is not exactly a phrase
+    bool resolvePhrases(QList<int> *codes) const;
     void updateState();
 
     bool fromSector_ = false;

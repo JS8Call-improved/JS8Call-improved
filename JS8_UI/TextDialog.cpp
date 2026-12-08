@@ -3,6 +3,7 @@
 #include "JS8_Main/OpsPhrases.h"
 #include "JS8_Main/Varicode.h"
 
+#include <QCompleter>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -43,11 +44,23 @@ TextDialog::TextDialog(QString const &to, QString const &from, QWidget *parent)
 
     for (int i = 0; i < 5; ++i) {
         auto *c = new QComboBox(this);
-        c->addItem(tr("(none)"), 0);
+        c->addItem(QString(), 0); // blank = no phrase
         for (int k = 0; k < kOpsPhraseCount; ++k) {
             c->addItem(QString::fromLatin1(kOpsPhrases[k].text),
                        kOpsPhrases[k].code);
         }
+
+        // type to search: matches anywhere in the phrase, any case
+        c->setEditable(true);
+        c->setInsertPolicy(QComboBox::NoInsert);
+        auto *completer = new QCompleter(c->model(), c);
+        completer->setCaseSensitivity(Qt::CaseInsensitive);
+        completer->setFilterMode(Qt::MatchContains);
+        completer->setCompletionMode(QCompleter::PopupCompletion);
+        c->setCompleter(completer);
+        c->lineEdit()->setPlaceholderText(tr("Type to search, or pick a phrase"));
+        c->lineEdit()->setClearButtonEnabled(true);
+
         phrases_.append(c);
     }
 
@@ -112,6 +125,7 @@ TextDialog::TextDialog(QString const &to, QString const &from, QWidget *parent)
     connect(text_, &QPlainTextEdit::textChanged, this, &TextDialog::updateState);
     for (auto *c : phrases_) {
         connect(c, &QComboBox::currentIndexChanged, this, &TextDialog::updateState);
+        connect(c, &QComboBox::editTextChanged, this, &TextDialog::updateState);
     }
 
     updateState();
@@ -146,17 +160,36 @@ QString TextDialog::toKeyword() const {
     }
 }
 
-QList<int> TextDialog::phraseCodes() const {
+// What is shown is what is sent: each visible box is read from its text, not
+// from the highlighted row.
+bool TextDialog::resolvePhrases(QList<int> *codes) const {
     int const kind = toKind_->currentData().toInt();
     int const cap = Varicode::textPhraseCapacity(fromSector_, kind == 1 || kind == 2);
 
-    QList<int> codes;
+    QList<int> found;
+    bool ok = true;
     for (int i = 0; i < phrases_.size() && i < cap; ++i) {
-        int const code = phrases_[i]->currentData().toInt();
-        if (code != 0) {
-            codes << code;
+        QString const text = phrases_[i]->currentText().trimmed();
+        if (text.isEmpty()) {
+            continue;
         }
+        int const idx = phrases_[i]->findText(text, Qt::MatchFixedString);
+        if (idx < 1) {
+            ok = false; // typed text that is not a phrase
+            continue;
+        }
+        found << phrases_[i]->itemData(idx).toInt();
     }
+
+    if (codes) {
+        *codes = found;
+    }
+    return ok;
+}
+
+QList<int> TextDialog::phraseCodes() const {
+    QList<int> codes;
+    resolvePhrases(&codes);
     return codes;
 }
 
@@ -185,7 +218,7 @@ void TextDialog::updateState() {
     
     text_->setVisible(!phraseMode);
     capacity_->setVisible(phraseMode);
-    capacity_->setText(tr("Choose up to %1 phrases for this destination:").arg(cap));
+    capacity_->setText(tr("Choose up to %1 phrases for this destination (type to search):").arg(cap));
     for (int i = 0; i < phrases_.size(); ++i) {
         phrases_[i]->setVisible(phraseMode && i < cap);
     }
@@ -197,7 +230,12 @@ void TextDialog::updateState() {
         msg = kind == 0 ? tr("Enter the cutter's 5-digit number.")
                         : tr("Enter a sector number from 1 to 127.");
     } else if (phraseMode) {
-        if (phraseCodes().isEmpty()) {
+        QList<int> codes;
+        if (!resolvePhrases(&codes)) {
+            ok = false;
+            msg = tr("Pick each phrase from the list: type a few letters, then "
+                     "click the match.");
+        } else if (codes.isEmpty()) {
             ok = false;
             msg = tr("Choose at least one phrase.");
         } else {
