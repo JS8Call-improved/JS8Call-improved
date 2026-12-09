@@ -467,6 +467,12 @@ void UI_Constructor::processDecodeEvent(JS8::Event::Variant const &event) {
                     d.shouldDisplay = true;
                 }
 
+                // CGCall: TEXT messages arrive as one to eight frames
+                if (decodedtext.isText() &&
+                    handleTextFrame(decodedtext, freq)) {
+                    d.shouldDisplay = true;
+                }
+
             // Parse commands
             // KN4CRD K1JT ?
 #if 1
@@ -661,4 +667,123 @@ bool UI_Constructor::handleWeatherFrame(DecodedText const &dt,
     }
 
     return deliver;
+}
+
+// Collect the frames of one TEXT message (by message number and audio offset)
+// and deliver it to the inbox once every frame is in. Returns true if it was
+// delivered.
+bool UI_Constructor::handleTextFrame(DecodedText const &dt,
+                                     Frequency const dial) {
+    auto const now = DriftingDateTime::currentDateTimeUtc();
+    int const offset = dt.frequencyOffset();
+    int const submode = dt.submode();
+    auto const &tf = dt.textFrame();
+
+    // forget messages that never completed
+    for (auto it = m_pendingText.begin(); it != m_pendingText.end();) {
+        it = it->utc.secsTo(now) >
+                     (qint64)JS8::Submode::period(it->submode) * 12
+                 ? m_pendingText.erase(it)
+                 : std::next(it);
+    }
+
+    auto &p = m_pendingText[tf.msgNum];
+
+    // the same message number from a different audio offset is another station
+    if ((p.hasHeader || !p.parts.isEmpty()) &&
+        qAbs(p.offset - offset) > JS8::Submode::rxThreshold(submode)) {
+        p = PendingText{};
+    }
+
+    if (!p.utc.isValid()) {
+        p.utc = now;
+    }
+    p.offset = offset;
+    p.submode = submode;
+
+    if (tf.frameNo == 0) {
+        p.hasHeader = true;
+        p.total = tf.total;
+        p.from = tf.from;
+        p.to = tf.to;
+
+        // the first frame names the sender: list it in Call Activity
+        CallDetail cd = {};
+        cd.call = tf.from;
+        cd.bits = dt.bits();
+        cd.snr = dt.snr();
+        cd.dial = dial;
+        cd.offset = offset;
+        cd.utcTimestamp = now;
+        cd.tdrift = m_wideGraph->shouldAutoSyncSubmode(submode)
+                        ? DriftingDateTime::drift() / 1000.0
+                        : dt.dt();
+        cd.submode = submode;
+        logCallActivity(cd, false);
+    }
+    p.parts[tf.frameNo] = tf.text;
+
+    // wait until every frame is here
+    if (!p.hasHeader) {
+        return false;
+    }
+    for (int i = 0; i < p.total; ++i) {
+        if (!p.parts.contains(i)) {
+            return false;
+        }
+    }
+
+    QString text;
+    for (int i = 0; i < p.total; ++i) {
+        text += p.parts.value(i);
+    }
+    text = text.simplified();
+
+    QString const from = p.from;
+    QString const to = p.to;
+    m_pendingText.remove(tf.msgNum); // p is no longer valid after this
+
+    if (text.isEmpty()) {
+        return false;
+    }
+
+    // broadcasts go to every sector or every cutter; otherwise to the named
+    // station, or to a sector this station has joined
+    QString const myId =
+        Varicode::stationIdFromCallsign(m_config.my_callsign());
+    bool const iAmSector = myId.startsWith(QLatin1Char('@'));
+
+    bool deliver = false;
+    if (to == QLatin1String("@S000")) {
+        deliver = iAmSector;
+    } else if (to == QLatin1String("00000")) {
+        deliver = !myId.isEmpty() && !iAmSector;
+    } else {
+        deliver = to == myId || m_config.my_groups().contains(to);
+    }
+
+    if (!deliver) {
+        return false;
+    }
+
+    CommandDetail c = {};
+    c.from = from;
+    c.to = to == QLatin1String("@S000")   ? QStringLiteral("ALL SECTORS")
+           : to == QLatin1String("00000") ? QStringLiteral("ALL CUTTERS")
+                                          : to;
+    c.cmd = QStringLiteral("TEXT");
+    c.dial = dial;
+    c.offset = offset;
+    c.snr = dt.snr();
+    c.utcTimestamp = now;
+    c.bits = dt.bits();
+    c.submode = submode;
+    c.tdrift = m_wideGraph->shouldAutoSyncSubmode(submode)
+                   ? DriftingDateTime::drift() / 1000.0
+                   : dt.dt();
+    c.relayPath = from;
+    c.text = text;
+
+    addCommandToMyInbox(c);
+    return true;
 }

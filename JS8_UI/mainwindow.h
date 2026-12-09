@@ -916,6 +916,22 @@ class UI_Constructor : public QMainWindow {
 
     bool handleWeatherFrame(DecodedText const &dt, Frequency dial);
 
+    // TEXT message frames waiting for the rest of their message, by message
+    // number
+    struct PendingText {
+        bool hasHeader = false;
+        int total = 0;
+        QString from;
+        QString to;
+        QMap<int, QString> parts;
+        int offset = 0;
+        int submode = 0;
+        QDateTime utc;
+    };
+    QMap<int, PendingText> m_pendingText;
+
+    bool handleTextFrame(DecodedText const &dt, Frequency dial);
+
     // The RAM band caches remain the session's display layer, exactly as
     // on master: band round-trips restore the panes verbatim, with or
     // without a working store. activity.db3 sits underneath as a
