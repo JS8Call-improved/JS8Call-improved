@@ -1523,14 +1523,14 @@ QString Varicode::stationIdFromCallsign(QString const &mycall) {
     return QString{};
 }
 
-QString Varicode::packAckFrame(QString const &to, QString const &from, bool over,
-                               int type, int frames) {
+QString Varicode::packAckFrame(QString const &to, QString const &from,
+                               bool over, int type, int frames, int msgNum) {
     bool toSector = false, fromSector = false;
     quint32 toVal = 0, fromVal = 0;
 
     if (!parseStationId(to, &toSector, &toVal) ||
         !parseStationId(from, &fromSector, &fromVal) || type < 0 || type > 3 ||
-        frames < 0 || frames > 3) {
+        frames < 0 || frames > 3 || msgNum < 0 || msgNum > 63) {
         return QString{};
     }
 
@@ -1542,7 +1542,8 @@ QString Varicode::packAckFrame(QString const &to, QString const &from, bool over
                       Varicode::intToBits(over ? 1 : 0, 1) +
                       Varicode::intToBits(type, 2) +
                       Varicode::intToBits(frames, 2) +
-                      Varicode::intToBits(0, 28);
+                      Varicode::intToBits(msgNum, 6) +
+                      Varicode::intToBits(0, 22);
 
     quint64 const value = Varicode::bitsToInt(bits.constBegin(), 64);
     quint8 const rem = (quint8)Varicode::bitsToInt(bits.constBegin() + 64, 8);
@@ -1550,7 +1551,8 @@ QString Varicode::packAckFrame(QString const &to, QString const &from, bool over
 }
 
 bool Varicode::unpackAckFrame(QString const &text, QString *to, QString *from,
-                              bool *over, int *type, int *frames) {
+                              bool *over, int *type, int *frames,
+                              int *msgNum) {
     if (text.length() < 12 || text.contains(" ")) {
         return false;
     }
@@ -1574,11 +1576,12 @@ bool Varicode::unpackAckFrame(QString const &text, QString *to, QString *from,
         return false;
     }
 
-    if (to)   *to = formatStationId(toSector, toVal);
-    if (from) *from = formatStationId(fromSector, fromVal);
-    if (over) *over = bits.at(39);
-    if (type) *type = (int)Varicode::bitsToInt(bits.mid(40, 2));
+    if (to)     *to = formatStationId(toSector, toVal);
+    if (from)   *from = formatStationId(fromSector, fromVal);
+    if (over)   *over = bits.at(39);
+    if (type)   *type = (int)Varicode::bitsToInt(bits.mid(40, 2));
     if (frames) *frames = (int)Varicode::bitsToInt(bits.mid(42, 2));
+    if (msgNum) *msgNum = (int)Varicode::bitsToInt(bits.mid(44, 6));
 
     return true;
 }
@@ -1590,9 +1593,10 @@ bool Varicode::isAckText(QString const &text) {
 }
 
 QString Varicode::packAckText(QString const &text, QString const &mycall) {
-    // ACK <to> [OPS | WTR <1|2|BOTH>] <OVER|OUT>   (type defaults to OPS)
+    // ACK <to> [OPS | WTR <1|2|BOTH> | TEXT <msg#>] <OVER|OUT>
+    // (the type defaults to OPS)
     static QRegularExpression const re(
-        R"(^\s*ACK\s+(\d{5}|@S\d{1,3})(?:\s+OPS|\s+(WTR)\s+(1|2|BOTH))?\s+(OVER|OUT)\s*$)",
+        R"(^\s*ACK\s+(\d{5}|@S\d{1,3})(?:\s+OPS|\s+(WTR)\s+(1|2|BOTH)|\s+(TEXT)\s+(\d{1,2}))?\s+(OVER|OUT)\s*$)",
         QRegularExpression::CaseInsensitiveOption);
 
     auto const from = stationIdFromCallsign(mycall);
@@ -1601,16 +1605,19 @@ QString Varicode::packAckText(QString const &text, QString const &mycall) {
         return QString{};
     }
 
-    int type = 0, frames = 0;
+    int type = 0, frames = 0, msgNum = 0;
     if (!m.captured(2).isEmpty()) {
         type = 1;
         auto const f = m.captured(3).toUpper();
         frames = f == "BOTH" ? 3 : f.toInt();
+    } else if (!m.captured(4).isEmpty()) {
+        type = 2;
+        msgNum = m.captured(5).toInt();
     }
 
     return packAckFrame(m.captured(1).toUpper(), from,
-                        m.captured(4).compare("OVER", Qt::CaseInsensitive) == 0,
-                        type, frames);
+                        m.captured(6).compare("OVER", Qt::CaseInsensitive) == 0,
+                        type, frames, msgNum);
 }
 
 // ---------------------------------------------------------------------------

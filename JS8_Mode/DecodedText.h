@@ -95,8 +95,9 @@ class DecodedText {
     quint32 opsTo_ = 0;
     QString ackFrom() const { return ackFrom_; }
     bool ackOver() const { return ackOver_; }
-    int ackType() const { return ackType_; }     // 0 = OPS, 1 = weather
+    int ackType() const { return ackType_; }     // 0 = OPS, 1 = weather, 2 = TEXT
     int ackFrames() const { return ackFrames_; } // weather: 1, 2 or 3 (both)
+    int ackMsgNum() const { return ackMsgNum_; } // TEXT: message number
     static QString weatherSummary(Varicode::WxFrame1 const &f1,
                                   Varicode::WxFrame2 const &f2);
     bool isWeather() const { return frameType_ == Varicode::FrameWeather; }
@@ -158,6 +159,7 @@ class DecodedText {
     QString ackTo_, ackFrom_; bool ackOver_ = false;
     int ackType_ = 0;
     int ackFrames_ = 0;
+    int ackMsgNum_ = 0;
     int wxFrame_ = 0;
     Varicode::WxFrame1 wx1_;
     Varicode::WxFrame2 wx2_;

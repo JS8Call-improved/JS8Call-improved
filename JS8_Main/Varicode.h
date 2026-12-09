@@ -188,12 +188,12 @@ class Varicode {
     static QString formatStationId(bool isSector, quint32 value);
     static QString stationIdFromCallsign(QString const &mycall);
 
-    // ACK: [3 prefix=001][1 fromSector][17 from][1 toSector][17 to][1 over][2 type 0=OPS 1=WTR][2 frames 1/2/3][28 reserved]
+    // ACK: [3 prefix=001][1 fromSector][17 from][1 toSector][17 to][1 over][2 type 0=OPS 1=WTR 2=TEXT][2 frames 1/2/3][6 TEXT msg#][22 reserved]
     static QString packAckFrame(QString const &to, QString const &from, bool over,
-                                int type = 0, int frames = 0);
+                                int type = 0, int frames = 0, int msgNum = 0);
     static bool unpackAckFrame(QString const &text, QString *to, QString *from,
                                bool *over, int *type = nullptr,
-                               int *frames = nullptr);
+                               int *frames = nullptr, int *msgNum = nullptr);
     static bool isAckText(QString const &text);
     static QString packAckText(QString const &text, QString const &mycall);
 

@@ -4186,7 +4186,7 @@ void UI_Constructor::on_replyMacroButton_clicked() {
 
     // autofill the report type and frames from what this station last sent
     auto const last = m_lastReport.value(to, LastReport{0, 3});
-    AckDialog dlg(to, from, last.type, last.frames, this);
+    AckDialog dlg(to, from, last.type, last.frames, last.msgNum, this);
     if (dlg.exec() != QDialog::Accepted) {
         return;
     }

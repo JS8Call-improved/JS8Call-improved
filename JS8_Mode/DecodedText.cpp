@@ -230,9 +230,10 @@ bool DecodedText::tryUnpackAck(QString const &m) {
 
     QString to, from;
     bool over = false;
-    int type = 0, frames = 0;
+    int type = 0, frames = 0, msgNum = 0;
 
-    if (!Varicode::unpackAckFrame(m, &to, &from, &over, &type, &frames))
+    if (!Varicode::unpackAckFrame(m, &to, &from, &over, &type, &frames,
+                                  &msgNum))
         return false;
 
     frameType_ = Varicode::FrameAck;
@@ -241,12 +242,15 @@ bool DecodedText::tryUnpackAck(QString const &m) {
     ackOver_ = over;
     ackType_ = type;
     ackFrames_ = frames;
+    ackMsgNum_ = msgNum;
 
     QString what = QStringLiteral("OPS");
     if (type == 1) {
         what = frames == 1   ? QStringLiteral("WTR FRAME 1")
                : frames == 2 ? QStringLiteral("WTR FRAME 2")
                              : QStringLiteral("WTR FRAMES 1+2");
+    } else if (type == 2) {
+        what = QStringLiteral("TEXT #%1").arg(msgNum);
     }
 
     message_ = QStringLiteral("ACK TO %1 FROM %2 %3 %4 ")

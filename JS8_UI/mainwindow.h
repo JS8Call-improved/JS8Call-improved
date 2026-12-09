@@ -909,8 +909,9 @@ class UI_Constructor : public QMainWindow {
 
     // last report type heard from each sender (autofills the ACK dialog)
     struct LastReport {
-        int type = 0;   // 0 = OPS, 1 = weather
+        int type = 0;   // 0 = OPS, 1 = weather, 2 = TEXT
         int frames = 3; // weather: 1, 2 or 3 (both)
+        int msgNum = 0; // TEXT: message number
     };
     QMap<QString, LastReport> m_lastReport;
 

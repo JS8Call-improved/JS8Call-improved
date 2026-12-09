@@ -784,6 +784,7 @@ bool UI_Constructor::handleTextFrame(DecodedText const &dt,
     c.relayPath = from;
     c.text = text;
 
+    m_lastReport[from] = LastReport{2, 3, tf.msgNum}; // autofills the ACK dialog
     addCommandToMyInbox(c);
     return true;
 }
