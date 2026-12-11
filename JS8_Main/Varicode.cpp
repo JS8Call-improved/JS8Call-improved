@@ -1922,6 +1922,27 @@ int textFitHuff(QString const &input, int const limit, QVector<bool> *out) {
 
 } // namespace
 
+namespace {
+// CRC-8, polynomial 0x07
+quint8 crc8(QByteArray const &data) {
+    quint8 crc = 0;
+    for (char const b : data) {
+        crc ^= (quint8)b;
+        for (int i = 0; i < 8; ++i) {
+            crc = (crc & 0x80) ? (quint8)((crc << 1) ^ 0x07) : (quint8)(crc << 1);
+        }
+    }
+    return crc;
+}
+} // namespace
+
+int Varicode::textCheck(QString const &from, QString const &to,
+                        QString const &text) {
+    return crc8((from + QLatin1Char('|') + to + QLatin1Char('|') +
+                 text.toUpper().simplified())
+                    .toUtf8());
+}
+
 bool Varicode::isTextText(QString const &text) {
     static QRegularExpression const re(
         R"(^\s*TEXT(\s|$))", QRegularExpression::CaseInsensitiveOption);
@@ -1950,7 +1971,8 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
     int const toW = toSector ? 7 : 17;
     int const msgNum =
         (int)(qHash(from + QLatin1Char('|') + to + QLatin1Char('|') + text) %
-              64);
+              16);
+    int const msgCheck = textCheck(from, to, text);
 
     // split the text into frames: whole codewords only, JSC or Huffman per
     // frame, whichever carries more characters
@@ -1960,7 +1982,7 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
     };
     QList<Piece> pieces;
     QString rest = text;
-    int budget = 72 - (18 + fromW + toW); // text bits left in the first frame
+    int budget = 72 - (24 + fromW + toW); // text bits left in the first frame
 
     while (!rest.isEmpty() && pieces.size() < 9) {
         QVector<bool> jb, hb;
@@ -1973,7 +1995,7 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
         bool const jsc = jn >= hn;
         pieces.append(Piece{jsc, jsc ? jb : hb});
         rest = rest.mid(n);
-        budget = 72 - 12; // continuation frames
+        budget = 72 - 10; // continuation frames
     }
 
     if (needed)
@@ -1994,9 +2016,10 @@ QStringList Varicode::packTextFrames(QString const &to, QString const &from,
             bits += Varicode::intToBits(fromVal, fromW);
             bits += Varicode::intToBits(toVal, toW);
         }
-        bits += Varicode::intToBits(msgNum, 6);
+        bits += Varicode::intToBits(msgNum, 4);
         if (i == 0) {
             bits += Varicode::intToBits(0, 1); // 0 = normal text
+            bits += Varicode::intToBits(msgCheck, 8);
         }
         bits += Varicode::intToBits(pieces[i].jsc ? 1 : 0, 1);
         bits += pieces[i].bits;
@@ -2115,8 +2138,8 @@ bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
         f.to = formatStationId(toSector, toVal);
     }
 
-    f.msgNum = (int)Varicode::bitsToInt(bits.mid(pos, 6));
-    pos += 6;
+    f.msgNum = (int)Varicode::bitsToInt(bits.mid(pos, 4));
+    pos += 4;
 
     if (f.frameNo == 0) {
         bool const phrases = bits.at(pos);
@@ -2126,6 +2149,9 @@ bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
             if (f.total != 1) {
                 return false;
             }
+
+            f.tableVer = (int)Varicode::bitsToInt(bits.mid(pos, 4));
+            pos += 4;
 
             // 7-bit codes; 0 means no more
             while (pos + 7 <= 72) {
@@ -2149,13 +2175,30 @@ bool Varicode::unpackTextFrame(QString const &text, TextFrame *t) {
                               : phrase);
             }
             f.phrases = true;
-            f.text = parts.join(QStringLiteral("; "));
+            if (f.tableVer != (kOpsPhraseTableVersion & 0xF)) {
+                // different tables: the codes would read as the wrong words,
+                // so show the codes, not words
+                QStringList raw;
+                for (int const code : f.codes) {
+                    raw << QString::number(code);
+                }
+                f.text = QStringLiteral("[PHRASE TABLE MISMATCH: SENDER V%1, "
+                                        "THIS UNIT V%2] CODES %3")
+                             .arg(f.tableVer)
+                             .arg(kOpsPhraseTableVersion & 0xF)
+                             .arg(raw.join(QStringLiteral(", ")));
+            } else {
+                f.text = parts.join(QStringLiteral("; "));
+            }
 
             if (t) {
                 *t = f;
             }
             return true;
         }
+
+        f.check = (int)Varicode::bitsToInt(bits.mid(pos, 8));
+        pos += 8;
     }
 
     auto const payload = bits.mid(pos);
@@ -2192,7 +2235,7 @@ int Varicode::opsPhraseTableVersion() { return kOpsPhraseTableVersion; }
 int Varicode::textPhraseCapacity(bool const fromSector, bool const toSector) {
     int const fromW = fromSector ? 7 : 17;
     int const toW = toSector ? 7 : 17;
-    return (72 - (18 + fromW + toW)) / 7;
+    return (72 - (20 + fromW + toW)) / 7;
 }
 
 QStringList Varicode::packTextPhrases(QString const &to, QString const &from,
@@ -2221,7 +2264,7 @@ QStringList Varicode::packTextPhrases(QString const &to, QString const &from,
     for (int const code : codes) {
         key += QLatin1Char('|') + QString::number(code);
     }
-    int const msgNum = (int)(qHash(key) % 64);
+    int const msgNum = (int)(qHash(key) % 16);
 
     QVector<bool> bits = Varicode::intToBits(Varicode::FrameText, 3) +
                          Varicode::intToBits(0, 3) +  // frame 0
@@ -2229,8 +2272,9 @@ QStringList Varicode::packTextPhrases(QString const &to, QString const &from,
                          Varicode::intToBits(route, 2) +
                          Varicode::intToBits(fromVal, fromW) +
                          Varicode::intToBits(toVal, toW) +
-                         Varicode::intToBits(msgNum, 6) +
-                         Varicode::intToBits(1, 1);   // 1 = phrases
+                         Varicode::intToBits(msgNum, 4) +
+                         Varicode::intToBits(1, 1) +  // 1 = phrases
+                         Varicode::intToBits(kOpsPhraseTableVersion & 0xF, 4);
     for (int const code : codes) {
         bits += Varicode::intToBits(code, 7);
     }

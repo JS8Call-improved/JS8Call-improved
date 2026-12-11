@@ -703,6 +703,8 @@ bool UI_Constructor::handleTextFrame(DecodedText const &dt,
 
     if (tf.frameNo == 0) {
         p.hasHeader = true;
+        p.phrases = tf.phrases;
+        p.check = tf.check;
         p.total = tf.total;
         p.from = tf.from;
         p.to = tf.to;
@@ -741,10 +743,17 @@ bool UI_Constructor::handleTextFrame(DecodedText const &dt,
 
     QString const from = p.from;
     QString const to = p.to;
+    bool const phrases = p.phrases;
+    int const check = p.check;
     m_pendingText.remove(tf.msgNum); // p is no longer valid after this
 
     if (text.isEmpty()) {
         return false;
+    }
+
+    // whole-message check: catches frames mixed from two messages
+    if (!phrases && Varicode::textCheck(from, to, text) != check) {
+        text = QStringLiteral("[INTEGRITY CHECK FAILED - MAY BE CORRUPT] ") + text;
     }
 
     // broadcasts go to every sector or every cutter; otherwise to the named

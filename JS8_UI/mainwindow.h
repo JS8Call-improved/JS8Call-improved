@@ -921,6 +921,8 @@ class UI_Constructor : public QMainWindow {
     // number
     struct PendingText {
         bool hasHeader = false;
+        bool phrases = false;
+        int check = 0;
         int total = 0;
         QString from;
         QString to;

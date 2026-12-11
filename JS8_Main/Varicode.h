@@ -238,7 +238,9 @@ class Varicode {
         int route = 0;   // 0 cutter>sector, 1 sector>cutter, 2 cutter>cutter, 3 sector>sector
         QString from;    // first frame only: "12345" or "@S007"
         QString to;      // first frame only; "@S000" = all sectors, "00000" = all cutters
-        int msgNum = 0;  // 0-63, links the frames of one message
+        int msgNum = 0;  // 0-15, links the frames of one message
+        int check = 0;   // first frame of a text message: 8-bit integrity check
+        int tableVer = 0; // phrase messages: sender's table version (low 4 bits)
         QString text;    // text carried by this frame
         bool phrases = false; // first frame only: operational phrase message
         QList<int> codes;     // the phrase codes (phrases = true)
@@ -250,6 +252,9 @@ class Varicode {
                                       int *needed = nullptr);
     static QStringList packTextText(QString const &text, QString const &mycall);
     static bool unpackTextFrame(QString const &frame, TextFrame *t);
+    // 8-bit check over sender, destination and text (sent in the first frame)
+    static int textCheck(QString const &from, QString const &to,
+                         QString const &text);
 
     // Operational phrases (flag bit 1 in the first frame): fixed phrases from
     // the shared table in OpsPhrases.h, 7 bits each, one frame only.
